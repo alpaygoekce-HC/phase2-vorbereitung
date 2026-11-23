@@ -1,0 +1,22 @@
+# Build-Artefakte
+target/
+build/
+*.jar
+*.war
+
+# Lokale Umgebungsvariablen und Geheimnisse
+.env
+.env.*
+!.env.example
+*secret*.yaml
+!*secret*.example.yaml
+
+# Betriebssystem und Editoren
+.DS_Store
+.idea/
+.vscode/
+
+# Private SSH-Schlüssel
+id_rsa
+id_ed25519
+*.pem

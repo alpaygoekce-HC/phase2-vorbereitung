@@ -1,0 +1,142 @@
+# Cheatsheet – Onlineshop auf k3d
+
+Befehle laufen aus `~/Dokumente/phase2-vorbereitung/app`, sofern nicht anders angegeben.
+
+---
+
+## 1. Erstes Setup (frischer Cluster)
+
+```bash
+# Cluster anlegen – Port 80/443 des Rechners -> Traefik im Cluster
+k3d cluster create onlineshop -p "80:80@loadbalancer" -p "443:443@loadbalancer"
+
+# Image bauen und in den Cluster importieren (k3d sieht lokale Docker-Images NICHT)
+docker build -t onlineshop:1.0 .
+k3d image import onlineshop:1.0 --cluster onlineshop
+
+# Namespace + Secret (Secret ist NICHT in k8s/ – früher von Ansible Vault erzeugt)
+kubectl apply -f k8s/namespace.yaml
+kubectl create secret generic onlineshop-secret -n onlineshop \
+  --from-literal=DATABASE_PASSWORD="$(grep '^DATABASE_PASSWORD=' .env | cut -d= -f2-)"
+
+# Restliche Manifeste
+kubectl apply -f k8s/configmap.yaml -f k8s/postgres.yaml
+kubectl rollout status deployment/postgres -n onlineshop
+kubectl apply -f k8s/onlineshop.yaml -f k8s/ingress.yaml
+kubectl rollout status deployment/onlineshop -n onlineshop
+
+# Test über den Ingress (erwartet: HTTP 200)
+curl -i -H "Host: onlineshop.test" http://127.0.0.1/products
+```
+
+Optional für den Browser: `127.0.0.1 onlineshop.test` in `/etc/hosts` eintragen.
+
+```bash
+grep onlineshop /etc/hosts                       # vorhandene Einträge prüfen (erster Treffer gewinnt!)
+sudo cp /etc/hosts /etc/hosts.bak                # Backup
+# alten Phase-1-Eintrag (VM 192.168.56.10) auf lokal umbiegen:
+sudo sed -i 's/^192\.168\.56\.10 onlineshop\.test$/127.0.0.1 onlineshop.test/' /etc/hosts
+curl -i http://onlineshop.test/products          # Test ohne -H "Host: ..."
+sudo cp /etc/hosts.bak /etc/hosts                # zurück zur alten VM
+```
+
+---
+
+## 2. Nach jeder Code-Änderung
+
+```bash
+docker build -t onlineshop:1.0 .
+k3d image import onlineshop:1.0 --cluster onlineshop
+kubectl rollout restart deployment/onlineshop -n onlineshop
+kubectl rollout status deployment/onlineshop -n onlineshop
+```
+
+---
+
+## 3. Secret
+
+```bash
+# Anlegen (scheitert, wenn es schon existiert)
+kubectl create secret generic onlineshop-secret -n onlineshop --from-literal=DATABASE_PASSWORD='...'
+
+# Passwort ohne Shell-History eingeben
+read -s -p "DB-Passwort: " PW; echo
+kubectl create secret generic onlineshop-secret -n onlineshop --from-literal=DATABASE_PASSWORD="$PW"
+unset PW
+
+# Idempotent anlegen/aktualisieren
+kubectl create secret generic onlineshop-secret -n onlineshop \
+  --from-literal=DATABASE_PASSWORD="$PW" --dry-run=client -o yaml | kubectl apply -f -
+
+# Wert auslesen (Base64 ist KEINE Verschlüsselung)
+kubectl get secret onlineshop-secret -n onlineshop -o jsonpath='{.data.DATABASE_PASSWORD}' | base64 -d
+```
+
+Varianten: `--from-literal` (Wert direkt), `--from-file` (Dateiinhalt), `--from-env-file` (jede Zeile = ein Key).
+
+⚠️ Postgres übernimmt das Passwort nur beim **ersten** Start (leeres Volume). Später ändern → PVC löschen oder Passwort in Postgres ändern.
+
+---
+
+## 4. Status & Debugging
+
+```bash
+kubectl config current-context                     # richtiger Cluster? (k3d-onlineshop)
+kubectl get pods -n onlineshop                     # STATUS zeigt den Fehler
+kubectl get all,ingress,secret,configmap -n onlineshop
+kubectl describe pod <pod> -n onlineshop           # unten "Events" = Ursache
+kubectl logs <pod> -n onlineshop                   # App-Logs
+kubectl logs -f deployment/onlineshop -n onlineshop
+kubectl get events -n onlineshop --sort-by=.lastTimestamp
+kubectl get endpointslices -n onlineshop           # leer = kein Pod ready
+
+# Liegt das Image im Cluster?
+docker exec k3d-onlineshop-server-0 crictl images | grep onlineshop
+```
+
+### Fehlerbilder
+
+| Symptom | Bedeutung | Lösung |
+|---|---|---|
+| Traefik `503 no available server` | Service hat keinen Ready-Pod | Pods prüfen |
+| `502 Bad Gateway` direkt nach Restart | alter Pod beendet sich gerade | ein paar Sekunden warten |
+| `ImagePullBackOff` / `pull access denied … docker.io/library/onlineshop` | Image nicht in k3d importiert | `k3d image import …` + `rollout restart` |
+| `CreateContainerConfigError` | Secret/ConfigMap fehlt | `kubectl get secret,configmap -n onlineshop` |
+
+---
+
+## 5. Direkt zugreifen (ohne Ingress)
+
+```bash
+kubectl port-forward svc/onlineshop 8080:8080 -n onlineshop   # dann http://localhost:8080/products
+kubectl port-forward svc/postgres 5432:5432 -n onlineshop
+kubectl exec -it deployment/postgres -n onlineshop -- psql -U onlineshop -d onlineshop
+```
+
+Swagger: `http://localhost:8080/swagger-ui.html` (bei Port-Forward)
+
+---
+
+## 6. Cluster verwalten
+
+```bash
+k3d cluster list
+k3d cluster stop onlineshop        # pausieren, Daten bleiben
+k3d cluster start onlineshop
+k3d cluster delete onlineshop      # alles weg, inkl. DB-Daten
+kubectl config use-context k3d-onlineshop
+```
+
+---
+
+## 7. Docker Compose (Alternative ohne Cluster, nutzt `.env`)
+
+```bash
+docker build -t onlineshop:1.0 .
+docker compose up -d
+docker compose ps
+docker compose logs -f onlineshop
+docker compose down        # -v löscht zusätzlich das DB-Volume
+```
+
+`.env` wird **nur** von Compose gelesen – nicht von Kubernetes, nicht vom Dockerfile, nicht von Spring.
