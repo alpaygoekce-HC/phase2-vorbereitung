@@ -140,3 +140,23 @@ docker compose down        # -v löscht zusätzlich das DB-Volume
 ```
 
 `.env` wird **nur** von Compose gelesen – nicht von Kubernetes, nicht vom Dockerfile, nicht von Spring.
+
+---
+
+## 8. Git
+
+Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
+
+```bash
+git status
+git add -A && git commit -m "..."
+git push
+
+# Vor dem Commit prüfen, dass keine Geheimnisse drin sind
+git check-ignore -v app/.env                          # muss eine .gitignore-Regel zeigen
+git grep --cached -n -i -E 'password|secret|token'
+
+# Remote von HTTPS auf SSH umstellen
+git remote set-url origin git@github.com:<user>/<repo>.git
+ssh -T git@github.com                                 # SSH-Zugang testen
+```
