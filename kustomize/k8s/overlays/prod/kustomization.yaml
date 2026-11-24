@@ -28,3 +28,7 @@ labels:
 replicas:
   - name: onlineshop
     count: 2
+
+images:
+  - name: onlineshop      # welches Image soll ersetzt werden? (so wie es in der Base steht, ohne Tag)
+    newTag: "1.1"
