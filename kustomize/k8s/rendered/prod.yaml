@@ -1,0 +1,194 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    environment: prod
+  name: onlineshop-prod
+---
+apiVersion: v1
+data:
+  DATABASE_URL: jdbc:postgresql://postgres:5432/onlineshop
+  DATABASE_USERNAME: onlineshop
+kind: ConfigMap
+metadata:
+  labels:
+    environment: prod
+  name: onlineshop-config
+  namespace: onlineshop-prod
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    environment: prod
+  name: onlineshop
+  namespace: onlineshop-prod
+spec:
+  ports:
+    - port: 8080
+      targetPort: 8080
+  selector:
+    app: onlineshop
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    environment: prod
+  name: postgres
+  namespace: onlineshop-prod
+spec:
+  ports:
+    - port: 5432
+      targetPort: 5432
+  selector:
+    app: postgres
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    environment: prod
+  name: postgres-data
+  namespace: onlineshop-prod
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    environment: prod
+  name: onlineshop
+  namespace: onlineshop-prod
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: onlineshop
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: onlineshop
+        environment: prod
+    spec:
+      containers:
+        - envFrom:
+            - configMapRef:
+                name: onlineshop-config
+            - secretRef:
+                name: onlineshop-secret-m5g2fg95td
+          image: onlineshop:1.0
+          imagePullPolicy: IfNotPresent
+          name: onlineshop
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /products
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    environment: prod
+  name: postgres
+  namespace: onlineshop-prod
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+        environment: prod
+    spec:
+      containers:
+        - env:
+            - name: POSTGRES_DB
+              value: onlineshop
+            - name: POSTGRES_USER
+              value: onlineshop
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: DATABASE_PASSWORD
+                  name: onlineshop-secret-m5g2fg95td
+          image: postgres:16
+          imagePullPolicy: IfNotPresent
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - onlineshop
+                - -d
+                - onlineshop
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          name: postgres
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - onlineshop
+                - -d
+                - onlineshop
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - mountPath: /var/lib/postgresql/data
+              name: postgres-storage
+      volumes:
+        - name: postgres-storage
+          persistentVolumeClaim:
+            claimName: postgres-data
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  labels:
+    environment: prod
+  name: onlineshop
+  namespace: onlineshop-prod
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: prod.onlineshop.test
+      http:
+        paths:
+          - backend:
+              service:
+                name: onlineshop
+                port:
+                  number: 8080
+            path: /
+            pathType: Prefix
