@@ -226,6 +226,38 @@ patches:
 
 ⚠️ Index-basiert (`rules/0`) – bricht, wenn sich die Reihenfolge in der Base ändert.
 
+### Transformer (ändern ALLE passenden Felder)
+
+```yaml
+labels:
+  - pairs:
+      environment: dev
+    includeSelectors: false    # Default; Selectors nie anfassen (immutable!)
+    includeTemplates: true     # Label auch an die Pods → löst Rollout aus
+
+replicas:
+  - name: onlineshop           # Name des DEPLOYMENTS – nur zustandslose Apps, nie Postgres
+    count: 2
+
+images:
+  - name: onlineshop           # Name des IMAGES (wie in der Base, ohne Tag)
+    newTag: "1.1"              # Tag pro Overlay pinnen → Promotion = 1 Zeile im prod-Overlay
+```
+
+```bash
+docker tag onlineshop:1.0 onlineshop:1.1 && k3d image import onlineshop:1.1 --cluster <cluster>
+kustomize edit set image onlineshop:1.1         # in CI: setzt newTag im Overlay
+kubectl get deploy onlineshop -n <ns> -o jsonpath='{..image}'
+kubectl get pods -A -l environment -L environment
+```
+
+| Änderung | Pod-Template? | Folge |
+|---|---|---|
+| `replicas` | nein | nur zusätzliche Pods, kein Neustart |
+| `images` / Label mit `includeTemplates` / Secret-Hash | ja | Rollout aller Pods |
+
+`namePrefix`/`nameSuffix`: benennt Ressourcen + Verweise um, aber **keine Strings** (z. B. `DATABASE_URL` → `postgres` bleibt) → bricht die DB-Verbindung.
+
 ### Stolperfallen
 
 | Fehler | Folge |

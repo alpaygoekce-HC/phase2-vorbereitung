@@ -11,7 +11,7 @@ secretGenerator:
     envs:
       - .env.secret
 
-patches:
+patches: # JSON6902 bei Listen ohne Merge-Key, und strategic-merg bei key value pairs
   - target:
       kind: Ingress
       name: onlineshop
@@ -19,3 +19,12 @@ patches:
       - op: replace
         path: /spec/rules/0/host
         value: dev.onlineshop.test
+
+labels:
+  - pairs:
+      environment: dev
+    includeTemplates: true    # meistens, damit auch die Pods das Label haben
+
+images:
+  - name: onlineshop      # welches Image soll ersetzt werden? (so wie es in der Base steht, ohne Tag)
+    newTag: "1.1"
