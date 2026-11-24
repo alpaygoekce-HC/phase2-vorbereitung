@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: onlineshop
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: onlineshop.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: onlineshop
+                port:
+                  number: 8080

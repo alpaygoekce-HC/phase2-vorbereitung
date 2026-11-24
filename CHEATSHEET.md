@@ -91,7 +91,8 @@ kubectl get events -n onlineshop --sort-by=.lastTimestamp
 kubectl get endpointslices -n onlineshop           # leer = kein Pod ready
 
 # Liegt das Image im Cluster?
-docker exec k3d-onlineshop-server-0 crictl images | grep onlineshop
+k3d node list                                                  # Node-Namen herausfinden
+docker exec k3d-<cluster>-server-0 crictl images | grep onlineshop   # crictl = "docker images" für containerd im Node
 ```
 
 ### Fehlerbilder
@@ -143,7 +144,57 @@ docker compose down        # -v löscht zusätzlich das DB-Volume
 
 ---
 
-## 8. Git
+## 8. Kustomize
+
+Ablauf immer: **rendern → vergleichen → anwenden → prüfen**
+
+```bash
+kubectl kustomize <dir>                          # nur rendern (nichts im Cluster)
+kubectl kustomize <dir> | grep -E '^kind:|namespace:'   # landet alles im richtigen Namespace?
+kubectl diff -k <dir>                            # Unterschied Dateien ↔ Cluster (leer = gleich, nicht = richtig!)
+kubectl apply -k <dir> --dry-run=server          # API-Server prüft (z. B. immutable Felder)
+kubectl apply -k <dir>
+
+# Prüfen nach dem Apply
+kubectl get pods -n <ns>                         # alle READY 1/1?
+kubectl get endpointslices -n <ns>               # Services finden Pods? (<unset> = nein)
+kubectl get svc -n <ns> -o custom-columns=NAME:.metadata.name,SELECTOR:.spec.selector
+kubectl get pods -n <ns> --show-labels
+```
+
+### secretGenerator
+
+```yaml
+# kustomization.yaml
+secretGenerator:
+  - name: onlineshop-secret      # Name, auf den secretRef/secretKeyRef verweisen
+    envs:
+      - .env.secret              # Zeilen KEY=wert, per .gitignore (.env.*) ausgeschlossen
+```
+
+- Erzeugter Name bekommt Hash: `onlineshop-secret-<hash>` – Verweise in den Manifesten werden automatisch angepasst
+- Gerendertes Manifest enthält das Passwort (nur base64!) → gerenderte Secrets nie committen
+- Für echte Umgebungen: Sealed Secrets, SOPS oder External Secrets Operator
+- `git check-ignore -v .env.secret` vor jedem Commit
+
+```bash
+kubectl get secret -n <ns>                                     # Name mit Hash
+kubectl get pods -n <ns> -o jsonpath='{..secretRef.name}'      # welches Secret nutzt der Pod?
+```
+
+### Stolperfallen
+
+| Fehler | Folge |
+|---|---|
+| `namespace:` unter `metadata:` statt top-level | wird ignoriert → Ressourcen landen in `default` |
+| `commonLabels` mit Key `app` | überschreibt Selectors aller Komponenten → Services finden falsche/keine Pods |
+| Deployment-Selector ändern | `field is immutable` – Services werden trotzdem geändert (apply ist nicht atomar) |
+| `kubectl delete -k` mit `namespace.yaml` in den Resources | löscht den ganzen Namespace inkl. Secret und PVC |
+| Shop hat nach `apply -k` ein paar `RESTARTS` | Kustomize kennt keine Reihenfolge – Shop startet vor Postgres, pendelt sich ein |
+
+---
+
+## 9. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
 
