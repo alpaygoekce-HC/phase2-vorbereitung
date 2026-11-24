@@ -182,6 +182,50 @@ kubectl get secret -n <ns>                                     # Name mit Hash
 kubectl get pods -n <ns> -o jsonpath='{..secretRef.name}'      # welches Secret nutzt der Pod?
 ```
 
+### Base & Overlays
+
+```
+kustomize/k8s/
+├── base/                    # was überall gleich ist – wird nie direkt deployt
+│   └── kustomization.yaml   # Pflicht! Overlays verweisen auf den Ordner
+└── overlays/
+    ├── dev/                 # nur die Unterschiede: namespace, secret, host, ...
+    └── prod/
+```
+
+```yaml
+# overlays/dev/kustomization.yaml
+resources:
+  - ../../base
+namespace: onlineshop-dev     # überschreibt Base, benennt auch das Namespace-Objekt um
+```
+
+```bash
+for env in dev prod; do kubectl apply -k overlays/$env; done   # Umgebungen getrennt deployen
+```
+
+### Patches
+
+**Strategic Merge** – sieht aus wie ein verkürztes Manifest. `apiVersion`/`kind`/`metadata.name` = Adresse (nicht umbenennen!)
+- Maps werden zusammengeführt
+- Listen werden **ersetzt**, außer sie haben einen Merge-Key (z. B. `containers` → `name`, `env` → `name`)
+- ⚠️ Ingress `rules` hat keinen Merge-Key → nur `host` patchen löscht `http`/`backend`
+
+**JSON6902** – exakter Pfad, für Listen ohne Merge-Key oder zum Entfernen
+
+```yaml
+patches:
+  - target:
+      kind: Ingress
+      name: onlineshop
+    patch: |-
+      - op: replace            # replace | add | remove
+        path: /spec/rules/0/host
+        value: dev.onlineshop.test
+```
+
+⚠️ Index-basiert (`rules/0`) – bricht, wenn sich die Reihenfolge in der Base ändert.
+
 ### Stolperfallen
 
 | Fehler | Folge |
@@ -191,6 +235,9 @@ kubectl get pods -n <ns> -o jsonpath='{..secretRef.name}'      # welches Secret 
 | Deployment-Selector ändern | `field is immutable` – Services werden trotzdem geändert (apply ist nicht atomar) |
 | `kubectl delete -k` mit `namespace.yaml` in den Resources | löscht den ganzen Namespace inkl. Secret und PVC |
 | Shop hat nach `apply -k` ein paar `RESTARTS` | Kustomize kennt keine Reihenfolge – Shop startet vor Postgres, pendelt sich ein |
+| Patch mit falschem `metadata.name` | `no matches for Id …` – Patch findet sein Ziel nicht |
+| Secret-Wert geändert, DB existiert schon | neuer Hash → Rollout, aber Postgres behält altes Passwort → `password authentication failed`; alter Pod bleibt dank `maxUnavailable: 0` |
+| `.dev` als lokale Domain | echte TLD mit HSTS → Browser erzwingt HTTPS; lokal immer `.test` |
 
 ---
 

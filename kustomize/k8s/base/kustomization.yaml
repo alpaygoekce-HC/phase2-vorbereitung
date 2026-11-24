@@ -1,13 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-metadata:
-  name: onlineshop-base
 
 namespace: onlineshop
-
-
-# commonLabels:
-#   app: onlineshop
 
 resources:
 - namespace.yaml
@@ -16,8 +10,3 @@ resources:
 - onlineshop.yaml
 - ingress.yaml
 
-
-secretGenerator:
-  - name: onlineshop-secret
-    envs:
-      - .env.secret
