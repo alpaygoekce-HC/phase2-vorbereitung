@@ -89,7 +89,7 @@ spec:
                 name: onlineshop-config
             - secretRef:
                 name: onlineshop-secret-m5g2fg95td
-          image: onlineshop:1.0
+          image: onlineshop:1.1
           imagePullPolicy: IfNotPresent
           name: onlineshop
           ports:
