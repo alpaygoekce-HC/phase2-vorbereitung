@@ -1,0 +1,13 @@
+replicaCount: 1
+
+image:
+  repository: onlineshop
+  tag: ""          # leer = appVersion aus Chart.yaml
+
+ingress:
+  host: onlineshop.test
+
+database:
+  name: onlineshop
+  username: onlineshop
+  existingSecret: onlineshop-secret

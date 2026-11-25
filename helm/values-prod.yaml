@@ -1,0 +1,5 @@
+replicaCount: 2
+image:
+  tag: "1.1"
+ingress:
+  host: prod.onlineshop.test

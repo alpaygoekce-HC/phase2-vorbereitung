@@ -1,0 +1,4 @@
+image:
+  tag: "1.1"
+ingress:
+  host: dev.onlineshop.test

@@ -116,6 +116,22 @@ kubectl exec -it deployment/postgres -n onlineshop -- psql -U onlineshop -d onli
 
 Swagger: `http://localhost:8080/swagger-ui.html` (bei Port-Forward)
 
+**Schema:** `kubectl port-forward -n <ns> <ziel> LOKAL:ENTFERNT`
+
+```bash
+kubectl get deploy,svc -n <ns>            # Name + Port herausfinden (oder NOTES des Charts lesen)
+```
+
+| Ziel | Rechter Port meint | Hinweis |
+|---|---|---|
+| `pod/<name>` | Container-Port | Pod-Name ändert sich bei jedem Neustart |
+| `deploy/<name>` | Container-Port | kubectl wählt **einen** Pod |
+| `svc/<name>` | Service-Port | trotzdem nur **ein** Pod, kein Load Balancing |
+
+Weg: Browser → `kubectl` (lokal) → Tunnel über API-Server → Kubelet → **ein** Pod. Kein Service, kein Ingress, kein Traefik.
+Vergleich Ingress: Browser → `:80` → k3d-serverlb → Traefik → Service → einer von N Pods.
+→ Port-Forward für Debugging / Dinge ohne Ingress (z. B. DB), Ingress für echten Zugriff.
+
 ---
 
 ## 6. Cluster verwalten
@@ -226,6 +242,28 @@ patches:
 
 ⚠️ Index-basiert (`rules/0`) – bricht, wenn sich die Reihenfolge in der Base ändert.
 
+```yaml
+- op: add                      # ans Listenende anhängen
+  path: /spec/rules/-
+- op: remove                   # entfernen (mit Strategic Merge umständlich)
+  path: /spec/template/spec/containers/0/resources/limits/cpu
+```
+
+| Situation | Werkzeug | Beispiel |
+|---|---|---|
+| Feld in einer Map | Strategic Merge | `resources.limits.memory` |
+| Liste **mit** Merge-Key | Strategic Merge | Container / Env-Variable per `name` |
+| Liste **ohne** Merge-Key | JSON6902 | Ingress `rules[0].host` |
+| Etwas entfernen | JSON6902 | `remove` auf `limits/cpu` |
+
+Standard = Strategic Merge (lesbar, robust). JSON6902 nur, wenn SM nicht kann. Immer rendern & prüfen – ein falscher Patch gibt keine Fehlermeldung.
+
+```bash
+# Hat eine Liste einen Merge-Key? (kubectl explain zeigt das NICHT an)
+kubectl get --raw /openapi/v2 | yq -p json '.definitions["io.k8s.api.core.v1.PodSpec"].properties.containers."x-kubernetes-patch-merge-key"'          # → name
+kubectl get --raw /openapi/v2 | yq -p json '.definitions["io.k8s.api.networking.v1.IngressSpec"].properties.rules."x-kubernetes-patch-merge-key"'     # → null = keiner
+```
+
 ### Transformer (ändern ALLE passenden Felder)
 
 ```yaml
@@ -258,6 +296,32 @@ kubectl get pods -A -l environment -L environment
 
 `namePrefix`/`nameSuffix`: benennt Ressourcen + Verweise um, aber **keine Strings** (z. B. `DATABASE_URL` → `postgres` bleibt) → bricht die DB-Verbindung.
 
+### Gerenderte Manifeste & Promotion per PR
+
+```bash
+# Rendern OHNE Secret (immer beide Umgebungen – ändert sich dev unerwartet, wurde die Base angefasst)
+for env in dev prod; do
+  kubectl kustomize overlays/$env | yq 'select(.kind != "Secret")' > rendered/$env.yaml
+done
+grep -c 'kind: Secret' rendered/*.yaml          # muss 0 sein, VOR jedem Commit
+```
+
+Ablauf Promotion (z. B. prod auf 1.1):
+1. `git switch -c promote-prod-1.1`
+2. `newTag` im prod-Overlay ändern
+3. neu rendern (s. o.) → `git diff` zeigt nur Overlay + `rendered/prod.yaml`
+4. `git add …` → `git commit` → `git push -u origin promote-prod-1.1`
+5. PR auf GitHub (base `main` ← compare Branch), „Files changed“ reviewen
+6. Merge → `git switch main && git pull` → `kubectl diff -k overlays/prod` → `kubectl apply -k overlays/prod`
+7. Branch löschen: `git branch -d <branch>` + `git push origin --delete <branch>`
+
+- Overlay-Diff = **Absicht**, Rendered-Diff = **Wirkung**
+- Deployt wird nur von `main` (main = Wahrheit → später ArgoCD)
+- `rendered/` ist ohne Secret noch nicht direkt deploybar → Lösung im Kapitel Secrets Management (Sealed Secrets)
+- Vergessenes Rendern → Overlay und `rendered/` widersprechen sich → in CI automatisch prüfen
+
+⚠️ snap-`yq` darf keine Dateien unter `/tmp` lesen → per stdin (`yq … < datei`) oder im Home arbeiten.
+
 ### Stolperfallen
 
 | Fehler | Folge |
@@ -273,7 +337,42 @@ kubectl get pods -A -l environment -L environment
 
 ---
 
-## 9. Git
+## 9. Helm
+
+Werte-Priorität: **Chart-Default (`values.yaml`) < Werte-Datei (`-f`) < `--set`**
+
+```bash
+# Finden & anschauen
+helm search hub <begriff>                        # sucht auf artifacthub.io
+helm show values <chart>                         # Standardwerte des Charts
+
+# Vorher prüfen – nichts geht an den Cluster
+helm lint ./<chart>                              # eigenes Chart auf Fehler prüfen
+helm template <release> <chart> -n <ns> -f values-<env>.yaml   # nur rendern
+helm template <release> <chart> -s templates/<datei>.yaml       # nur ein Template – lint prüft nur Syntax, nicht Sinn!
+helm install <release> <chart> -n <ns> --set key=wert --dry-run=client --debug   # + USER-SUPPLIED/COMPUTED VALUES
+
+# Installieren & verwalten
+helm install <release> <chart> -n <ns> --create-namespace --set key=wert
+helm list -A
+helm get values <release> -n <ns>                # nur gesetzte Werte (--all = alle)
+helm history <release> -n <ns>                   # Revisionen
+helm upgrade <release> <chart> -n <ns> --set key=wert
+helm upgrade ... --rollback-on-failure --timeout 2m   # wartet auf Ready, rollt sonst selbst zurück (Helm 3: --atomic)
+helm rollback <release> <revision> -n <ns>       # erzeugt NEUE Revision mit altem Stand
+helm uninstall <release> -n <ns>
+```
+
+- Upgrade rechnet immer neu: **Chart-Default + diesmal übergebene Werte** – weggelassene Werte fallen auf Default zurück (kein Gedächtnis für alte `--set`)
+- Ohne `--wait` meldet Helm `deployed`, auch wenn Pods nicht hochkommen
+- Secrets nicht ins Chart: Secret vorab anlegen, Chart verweist per `existingSecret`-Wert darauf
+- `<chart>` = `oci://ghcr.io/…/podinfo` (OCI) · `repo/chart` (nach `helm repo add`) · `./pfad` (lokal)
+- Ressourcennamen werden aus dem Release-Namen gebaut → mehrere Releases kollidieren nicht
+- Helm speichert jede Revision als Secret `sh.helm.release.v1.<release>.v<n>` im Namespace – **inkl. aller Values** (auch Passwörter!)
+
+---
+
+## 10. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
 
