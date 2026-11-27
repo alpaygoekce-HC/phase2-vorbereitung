@@ -17,3 +17,14 @@ jobs:
       - name: Build & Test
         run: mvn -B verify
         working-directory: app
+
+      - name: Reports hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            app/target/site/jacoco/
+            app/target/surefire-reports/
+            app/target/failsafe-reports/
+      
