@@ -1,0 +1,31 @@
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-onlineshop-signature
+spec:
+  validationActions: [Deny]                 # bei Verstoß: ablehnen
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchImageReferences:                     # NUR unsere Images prüfen
+    - glob: "ghcr.io/alpaygoekce-hc/*"
+  credentials:
+    secrets: ["ghcr-pull"]                  # liegt im Namespace kyverno
+  attestors:
+    - name: unserKey
+      cosign:
+        key:
+          data: |
+            -----BEGIN PUBLIC KEY-----
+            MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWpzqUheaNAfjFyL7f14NoFgEseen
+            J7wL+eMFbWJsam9dLNPCQGmwmcspcUBHtvwHZlMdW/c4st9xVFJUBZ5k1A==  
+            -----END PUBLIC KEY-----
+        ctlog:
+          insecureIgnoreTlog: true          # wie --insecure-ignore-tlog: kein Rekor
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.unserKey])).all(e, e > 0)
+      message: "Image ist nicht mit unserem cosign-Key signiert"

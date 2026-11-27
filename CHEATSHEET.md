@@ -103,6 +103,10 @@ docker exec k3d-<cluster>-server-0 crictl images | grep onlineshop   # crictl = 
 | `502 Bad Gateway` direkt nach Restart | alter Pod beendet sich gerade | ein paar Sekunden warten |
 | `ImagePullBackOff` / `pull access denied … docker.io/library/onlineshop` | Image nicht in k3d importiert | `k3d image import …` + `rollout restart` |
 | `CreateContainerConfigError` | Secret/ConfigMap fehlt | `kubectl get secret,configmap -n onlineshop` |
+| `ImagePullBackOff` + `401` / `denied` | Pull-Secret fehlt / Token falsch | `imagePullSecrets` + Secret prüfen |
+| `ImagePullBackOff` + `not found` / `manifest unknown` | Tag/Digest existiert nicht | `docker buildx imagetools inspect …` |
+| `ImagePullBackOff` + `lookup ghcr.io: Try again` | **DNS im Node** veraltet (z. B. WLAN gewechselt) | `k3d cluster stop` + `start` |
+| `rollout status` hängt | neuer Pod wird nicht ready (alter läuft dank `maxUnavailable: 0` weiter) | `describe pod` → Events |
 
 ---
 
@@ -345,6 +349,7 @@ Werte-Priorität: **Chart-Default (`values.yaml`) < Werte-Datei (`-f`) < `--set`
 # Finden & anschauen
 helm search hub <begriff>                        # sucht auf artifacthub.io
 helm show values <chart>                         # Standardwerte des Charts
+helm show chart <chart> [--version x.y.z]        # Chart.yaml (Version) – lokal ./pfad oder oci://…
 
 # Vorher prüfen – nichts geht an den Cluster
 helm lint ./<chart>                              # eigenes Chart auf Fehler prüfen
@@ -372,7 +377,75 @@ helm uninstall <release> -n <ns>
 
 ---
 
-## 10. Git
+## 10. Registry (GHCR)
+
+```bash
+# Login – Token (classic) nie als Argument, sondern per stdin
+read -s GHCR_TOKEN
+echo "$GHCR_TOKEN" | docker login ghcr.io -u alpaygoekce-HC --password-stdin
+docker logout ghcr.io
+
+# Push (Name = Registry/Owner/Image, nur Kleinbuchstaben)
+docker tag onlineshop:1.1 ghcr.io/alpaygoekce-hc/onlineshop:1.1
+docker push ghcr.io/alpaygoekce-hc/onlineshop:1.1
+docker buildx imagetools inspect ghcr.io/alpaygoekce-hc/onlineshop:1.1   # Index + Plattform-Digests
+
+# Helm-Chart per OCI (eigener Login!)
+echo "$GHCR_TOKEN" | helm registry login ghcr.io -u alpaygoekce-HC --password-stdin
+helm package ./onlineshop && helm push onlineshop-<version>.tgz oci://ghcr.io/alpaygoekce-hc/charts
+helm install <rel> oci://ghcr.io/alpaygoekce-hc/charts/onlineshop --version <version> -n <ns> -f values-<env>.yaml
+
+# Cluster darf privat pullen (eigener Token nur mit read:packages)
+kubectl create secret docker-registry ghcr-pull -n <ns> \
+  --docker-server=ghcr.io --docker-username=alpaygoekce-HC --docker-password="$GHCR_PULL_TOKEN"
+```
+
+- Token-Scopes: Push `write:packages`, Cluster nur `read:packages` (Least Privilege) – immer mit Ablaufdatum
+- `permission_denied: … expected scopes` → Fine-grained statt classic Token oder `write:packages` fehlt
+- `postgres:16` = Kurzform für `docker.io/library/postgres:16`; gezogen wird vom **Kubelet/containerd**, nicht von Helm
+- Tag = umklebbares Etikett · **Digest** = Inhalts-Hash. Zum Pinnen den **Index-Digest** nehmen (`Image ID` im Pod)
+- Tags sind **mutable**: Push auf existierenden Tag läuft ohne Warnung → `helm rollback` bringt mit Tag nichts zurück
+- Strategie: SemVer (`1.1.0`) + Commit-SHA (`sha-bd47ac3`), nie überschreiben, kein `latest` in prod; deployt wird per **Digest** (`image.digest` in values-<env>.yaml → `repo@sha256:…`)
+- Angefordertes Image im Pod: `kubectl get pods -n <ns> -o jsonpath='{range .items[*]}{.spec.containers[*].image}{"\n"}{end}'`
+
+### Scanning & SBOM (Trivy)
+
+```bash
+trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 <image>   # Gate VOR dem Push (Exit 1 = Pipeline stoppt)
+trivy image --format cyclonedx --output sbom.cdx.json <image>            # SBOM erzeugen
+trivy sbom --severity CRITICAL,HIGH sbom.cdx.json                       # später neu prüfen – ohne Image
+```
+
+- Befunde in Bibliotheken → meist **Framework-Version** anheben (Spring-Boot-Parent), nicht einzeln · manuell gepinnte Versionen (`<jackson.version>`) überstimmen das!
+- Ubuntu-Befunde kommen vom Basis-Image → neu bauen / kleineres Image / `--ignore-unfixed`
+- Gleiches Image, später neue CVEs → regelmäßig nachscannen (SBOM reicht)
+
+### Signieren (cosign v3) & Durchsetzen (Kyverno)
+
+```bash
+cosign generate-key-pair                         # cosign.key (NIE ins Git!) + cosign.pub
+echo "$GHCR_TOKEN" | cosign login ghcr.io -u alpaygoekce-HC --password-stdin   # Snap-Docker-Login sieht cosign nicht
+cosign signing-config create --with-default-services --out /tmp/sc.json
+jq 'del(.rekorTlogUrls, .tsaUrls)' /tmp/sc.json > signing-config-private.json # ohne öffentliches Rekor-Log
+
+cosign sign   --key cosign.key --signing-config signing-config-private.json <repo>@sha256:…   # immer DIGEST signieren
+cosign attest --key cosign.key --signing-config signing-config-private.json --type cyclonedx --predicate sbom.cdx.json <repo>@sha256:…
+cosign verify --key cosign.pub --insecure-ignore-tlog=true <repo>@sha256:…   # Exit 0 = ok, 10 = keine Signatur
+cosign tree <repo>@sha256:…                      # was hängt am Image?
+
+# Kyverno (ImageValidatingPolicy) – braucht Pull-Secret im Namespace kyverno
+helm install kyverno kyverno/kyverno -n kyverno --create-namespace
+kubectl run test -n <ns> --dry-run=server --image=<repo>@sha256:…   # Policy testen, ohne etwas anzulegen
+```
+
+- Signatur/SBOM sind eigene OCI-Artefakte; GHCR zeigt zusätzlich einen Tag `sha256-<digest>` = **Liste der Anhänge** (kein Image)
+- CEL: Namen ohne `-` (= Minus!), Groß/Klein muss stimmen · Datei geändert ≠ Policy geändert → `kubectl apply`
+- `matchImageReferences` eng halten (nur eigene Registry), sonst blockiert man Traefik/Postgres/Kyverno
+- Immer 3 Tests: unsigniert → abgelehnt · signiert → erlaubt · fremdes Image → erlaubt
+
+---
+
+## 11. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
 
