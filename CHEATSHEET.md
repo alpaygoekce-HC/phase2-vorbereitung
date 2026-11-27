@@ -445,7 +445,20 @@ kubectl run test -n <ns> --dry-run=server --image=<repo>@sha256:…   # Policy t
 
 ---
 
-## 11. Git
+## 11. CI (Maven & GitHub Actions)
+
+```bash
+# Lokal das ausführen, was die Pipeline später tut (in app/)
+mvn verify                         # compile → Unit-Tests (Surefire) → package → ITs (Failsafe)
+mvn verify > build.log 2>&1; echo "Exit: $?"
+grep -E "Tests run:|BUILD|Caused by" build.log | tail -20
+# Details zu Testfehlern: target/surefire-reports/ (Unit), target/failsafe-reports/ (*IT)
+```
+
+- Tests, die nirgends automatisch laufen, gehen unbemerkt kaputt (Dockerfile: `-DskipTests`)
+- Test-Abhängigkeiten (z. B. H2) mit `<scope>test</scope>` → nicht im Image
+
+## 12. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
 
