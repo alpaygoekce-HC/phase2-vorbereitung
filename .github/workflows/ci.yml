@@ -97,3 +97,18 @@ jobs:
           cosign attest --yes --key env://COSIGN_PRIVATE_KEY \
             --signing-config registry-helm/signing-config-private.json \
             --type cyclonedx --predicate sbom.cdx.json "$DIGEST_REF"
+
+
+  notify:
+    name: Benachrichtigung
+    needs: [test, build-image]
+    if: failure() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Slack-Nachricht
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -sS -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"❌ CI auf main fehlgeschlagen: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
+            "$SLACK_WEBHOOK_URL"
