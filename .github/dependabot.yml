@@ -13,7 +13,12 @@ updates:
     schedule:
       interval: weekly
 
-  - package-ecosystem: github-actions # uses: actions/checkout@v5 usw.
-    directory: /
+  - package-ecosystem: docker
+    directory: /app
     schedule:
       interval: weekly
+    ignore:
+      # Tags enthalten die Java-Version (…-temurin-25, 25-jre) → Java-Upgrades bewusst
+      # und gemeinsam mit pom.xml + ci.yml durchführen, nicht per Dependabot
+      - dependency-name: "maven"
+      - dependency-name: "eclipse-temurin"
