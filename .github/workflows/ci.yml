@@ -3,7 +3,15 @@ name: CI
 on: [push, pull_request]
 
 jobs:
-  build:
+  test:
+    runs-on: ubuntu-latest
+    steps:name: CI
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    name: Test (Unit & Integration)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -15,6 +23,88 @@ jobs:
           cache: maven
 
       - name: Build & Test
+        run: mvn -B verify
+        working-directory: app
+
+      - name: Reports hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            app/target/site/jacoco/
+            app/target/surefire-reports/
+            app/target/failsafe-reports/
+
+  build-image:
+    name: Image (Build, Scan, Push, Sign)
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read        # Code auschecken
+      packages: write       # nach GHCR pushen (mit GITHUB_TOKEN)
+    env:
+      IMAGE: ghcr.io/alpaygoekce-hc/onlineshop
+      TAG: sha-${{ github.sha }}
+      TRIVY: aquasec/trivy:0.76.2
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Image bauen
+        run: docker build -t "$IMAGE:$TAG" app
+
+      - name: Trivy-Gate (CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" \
+            image --severity CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE:$TAG"
+
+      # ---------- ab hier nur auf main ----------
+      - name: Login GHCR
+        if: env.PUBLISH == 'true'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push & Digest ermitteln
+        if: env.PUBLISH == 'true'
+        run: |
+          docker push "$IMAGE:$TAG"
+          DIGEST_REF=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:$TAG")
+          echo "DIGEST_REF=$DIGEST_REF" >> "$GITHUB_ENV"
+          echo "### Image: \`$DIGEST_REF\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: SBOM erzeugen
+        if: env.PUBLISH == 'true'
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/work" "$TRIVY" \
+            image --format cyclonedx --output /work/sbom.cdx.json "$IMAGE:$TAG"
+
+      - name: cosign installieren
+        if: env.PUBLISH == 'true'
+        run: |
+          curl -sSfL -o /usr/local/bin/cosign \
+            https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64
+          chmod +x /usr/local/bin/cosign
+
+      - name: Signieren & SBOM attestieren
+        if: env.PUBLISH == 'true'
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY \
+            --signing-config registry-helm/signing-config-private.json "$DIGEST_REF"
+          cosign attest --yes --key env://COSIGN_PRIVATE_KEY \
+            --signing-config registry-helm/signing-config-private.json \
+            --type cyclonedx --predicate sbom.cdx.json "$DIGEST_REF"
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+
+      - name: Test
         run: mvn -B verify
         working-directory: app
 
