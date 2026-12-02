@@ -8,11 +8,6 @@ updates:
       maven-minor-patch:              # kleine Updates gebündelt in EINEM PR
         update-types: [minor, patch]
 
-  - package-ecosystem: docker         # FROM-Zeilen im Dockerfile
-    directory: /app
-    schedule:
-      interval: weekly
-
   - package-ecosystem: docker
     directory: /app
     schedule:
@@ -22,3 +17,8 @@ updates:
       # und gemeinsam mit pom.xml + ci.yml durchführen, nicht per Dependabot
       - dependency-name: "maven"
       - dependency-name: "eclipse-temurin"
+
+  - package-ecosystem: github-actions # uses: actions/checkout@v5 usw.
+    directory: /
+    schedule:
+      interval: weekly
