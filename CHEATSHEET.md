@@ -457,6 +457,20 @@ grep -E "Tests run:|BUILD|Caused by" build.log | tail -20
 
 - Tests, die nirgends automatisch laufen, gehen unbemerkt kaputt (Dockerfile: `-DskipTests`)
 - Test-Abhängigkeiten (z. B. H2) mit `<scope>test</scope>` → nicht im Image
+- Unit-Tests `*Test.java` → Surefire (Phase `test`), Integrationstests `*IT.java` → Failsafe (`integration-test`)
+- Coverage-Gate: JaCoCo-Execution mit Goal `check` + `<minimum>0.80</minimum>` → Build rot bei zu wenig Coverage
+
+```yaml
+# GitHub Actions – Bausteine (.github/workflows/ci.yml im Repo-Root)
+on: [push, pull_request]              # Trigger
+runs-on: ubuntu-latest                # Runner = frische VM pro Lauf
+- uses: actions/setup-java@v5         # fertige Action (= GitHub-Repo @ Tag)
+  with: { distribution: temurin, java-version: 25, cache: maven }
+- run: mvn -B verify                  # eigener Befehl; -B = Batch-Mode fürs Log
+  working-directory: app
+- if: always()                        # Step läuft auch nach rotem Step (Reports!)
+  uses: actions/upload-artifact@v4    # Dateien → "Artifacts" auf der Lauf-Seite
+```
 
 ## 12. Git
 
