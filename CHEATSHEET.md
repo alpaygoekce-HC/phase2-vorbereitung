@@ -472,6 +472,25 @@ runs-on: ubuntu-latest                # Runner = frische VM pro Lauf
   uses: actions/upload-artifact@v4    # Dateien → "Artifacts" auf der Lauf-Seite
 ```
 
+```yaml
+# Image-Job – weitere Bausteine
+needs: test                                  # erst nach grünem Job "test"
+permissions: { contents: read, packages: write }   # Rechte des automatischen GITHUB_TOKEN
+env:
+  TAG: sha-${{ github.sha }}                 # Kontext github.* (sha, ref, event_name, actor)
+  PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+if: env.PUBLISH == 'true'                    # Step nur auf main (PR: nur build + scan)
+echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+echo "VAR=wert" >> "$GITHUB_ENV"             # Variable an spätere Steps weitergeben
+echo "### Text" >> "$GITHUB_STEP_SUMMARY"    # Markdown auf die Summary-Seite des Laufs
+cosign sign --yes --key env://COSIGN_PRIVATE_KEY ...   # Key aus Secret (+ COSIGN_PASSWORD)
+```
+
+- Ruleset (Settings → Rules): PR-Pflicht + Required Checks. Check-Name = `name:` des Jobs (sonst Job-ID) → Job umbenennen = Ruleset anpassen, sonst PR hängt auf „Expected"
+- Rulesets werden bei GitHub Free nur in **public** Repos durchgesetzt
+- GHCR-Package per PAT angelegt → Package settings → Manage Actions access → Repo mit **Write** freigeben, sonst `permission_denied` beim Push
+- Gegenprobe: `cosign verify --key cosign.pub --insecure-ignore-tlog=true <repo>@sha256:…` und `cosign verify-attestation --type cyclonedx ...`
+
 ## 12. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)

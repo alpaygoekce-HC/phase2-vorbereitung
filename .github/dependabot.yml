@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: maven          # Abhängigkeiten aus der pom.xml
+    directory: /app
+    schedule:
+      interval: weekly
+    groups:
+      maven-minor-patch:              # kleine Updates gebündelt in EINEM PR
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker         # FROM-Zeilen im Dockerfile
+    directory: /app
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions # uses: actions/checkout@v5 usw.
+    directory: /
+    schedule:
+      interval: weekly
