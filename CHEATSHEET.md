@@ -504,7 +504,57 @@ curl -sS -X POST -H 'Content-type: application/json' --data '{"text":"…"}' "$S
 - Secrets (Webhook-URLs, Keys) nie in Chat/Repo; geleakt → sofort rotieren
 - `git diff` vor jedem Commit → Copy-Paste-Unfälle in YAML erkennen
 
-## 12. Git
+---
+
+## 12. CD (Umgebungen, Zero-Downtime, Rollback, Deploy-Pipeline)
+
+```bash
+# Umgebungen: gleiches Chart + gleicher Digest, nur values unterschiedlich
+helm upgrade --install shop-dev  cd/onlineshop -n onlineshop-dev  -f cd/values-dev.yaml  --wait
+helm upgrade --install shop-prod cd/onlineshop -n onlineshop-prod -f cd/values-prod.yaml --wait
+
+# Zero-Downtime beweisen: Lastschleife während des Rollouts
+while true; do curl -s -o /dev/null -w "$(date +%T) %{http_code}\n" http://prod.onlineshop.test/products; sleep 0.2; done | tee ~/rollout.log
+kubectl rollout restart deployment onlineshop -n onlineshop-prod   # Rollout ohne neues Image
+sort ~/rollout.log | awk '{print $2}' | uniq -c                    # nur 200 erwartet
+
+# Rollback
+helm history shop-prod -n onlineshop-prod
+helm rollback shop-prod <REVISION> -n onlineshop-prod --wait       # erzeugt NEUE Revision
+helm upgrade ... --wait --timeout 90s --rollback-on-failure        # automatisch (Helm 4; Helm 3: --atomic)
+```
+
+- Zero-Downtime = `maxSurge: 1` + `maxUnavailable: 0` + `readinessProbe` + `preStop: sleep` (Pod verlässt erst Rotation, dann Shutdown)
+- `livenessProbe` NICHT auf DB-abhängigen Endpoint (DB weg → alle Pods neu gestartet)
+- Build once, deploy many: dev und prod mit **demselben Digest**; Config von außen (values/ConfigMap/Secret)
+- Kyverno (autogen) lehnt schon das **Deployment** ab → Cluster bleibt unverändert, alte Pods laufen weiter
+- Rollback setzt **keine DB-Migrationen** zurück → Expand/Contract
+
+```yaml
+# Pipeline: Digest weiterreichen (Promotion) + Gate + Smoke-Test
+build-image:
+  outputs: { digest: "${{ steps.push.outputs.digest }}" }
+  # im Step (id: push):  echo "digest=${DIGEST_REF#*@}" >> "$GITHUB_OUTPUT"
+deploy-prod:
+  needs: [build-image, deploy-dev]
+  runs-on: [self-hosted, laptop]        # Runner auf dem Laptop erreicht den lokalen Cluster
+  environment: production               # Settings → Environments → Required reviewers = Approval
+  env: { DIGEST: "${{ needs.build-image.outputs.digest }}" }
+  # helm upgrade ... --kube-context k3d-onlineshop-cd --set image.digest="$DIGEST" --rollback-on-failure
+  # curl -sf --retry 10 --retry-delay 3 --retry-all-errors http://prod.onlineshop.test/products
+  # if: failure() && steps.smoke.conclusion == 'failure'  →  helm rollback
+```
+
+```bash
+# Self-hosted Runner (Settings → Actions → Runners → New self-hosted runner)
+cd actions-runner && ./run.sh      # nur bei Bedarf im Vordergrund, Strg+C zum Stoppen (kein svc.sh)
+```
+- Runner holt Jobs **ausgehend** ab → Cluster bleibt unerreichbar von außen (wie Runner im Firmennetz)
+- Public Repo: Settings → Actions → General → „Require approval for all external contributors“
+- `actions-runner/` enthält `.credentials` → in `.gitignore`
+- Runner offline → Job hängt auf „Waiting for a runner“
+
+## 13. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
 
