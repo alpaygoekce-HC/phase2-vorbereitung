@@ -23,3 +23,6 @@ id_ed25519
 *.cdx.json
 cosign.key
 *.log
+
+# Self-hosted GitHub Runner (enthält .credentials)
+actions-runner/
