@@ -41,6 +41,8 @@ jobs:
     name: Image (Build, Scan, Push, Sign)
     needs: test
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     permissions:
       contents: read        # Code auschecken
       packages: write       # nach GHCR pushen (mit GITHUB_TOKEN)
@@ -66,11 +68,13 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Push & Digest ermitteln
+        id: push
         if: env.PUBLISH == 'true'
         run: |
           docker push "$IMAGE:$TAG"
           DIGEST_REF=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:$TAG")
           echo "DIGEST_REF=$DIGEST_REF" >> "$GITHUB_ENV"
+          echo "digest=${DIGEST_REF#*@}" >> "$GITHUB_OUTPUT"
           echo "### Image: \`$DIGEST_REF\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: SBOM erzeugen
@@ -97,11 +101,73 @@ jobs:
           cosign attest --yes --key env://COSIGN_PRIVATE_KEY \
             --signing-config registry-helm/signing-config-private.json \
             --type cyclonedx --predicate sbom.cdx.json "$DIGEST_REF"
+  
+  deploy-dev:
+    name: Deploy dev
+    needs: build-image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, laptop]
+    environment: development
+    permissions:
+      contents: read
+    env:
+      DIGEST: ${{ needs.build-image.outputs.digest }}
+      KUBE_CONTEXT: k3d-onlineshop-cd
+    steps:
+      - uses: actions/checkout@v7
 
+      - name: Helm-Deploy (mit Auto-Rollback)
+        run: |
+          helm upgrade --install shop-dev cd/onlineshop -n onlineshop-dev \
+            --kube-context "$KUBE_CONTEXT" \
+            -f cd/values-dev.yaml --set image.digest="$DIGEST" \
+            --wait --timeout 5m --rollback-on-failure
+
+      - name: Smoke-Test
+        id: smoke
+        run: |
+          curl -sf --retry 10 --retry-delay 3 --retry-all-errors \
+            http://dev.onlineshop.test/products > /dev/null
+          echo "✅ dev antwortet mit 200 (\`$DIGEST\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Rollback bei fehlgeschlagenem Smoke-Test
+        if: failure() && steps.smoke.conclusion == 'failure'
+        run: helm rollback shop-dev -n onlineshop-dev --kube-context "$KUBE_CONTEXT" --wait
+
+  deploy-prod:
+    name: Deploy prod
+    needs: [build-image, deploy-dev]
+    runs-on: [self-hosted, laptop]
+    environment: production
+    permissions:
+      contents: read
+    env:
+      DIGEST: ${{ needs.build-image.outputs.digest }}
+      KUBE_CONTEXT: k3d-onlineshop-cd
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Helm-Deploy (mit Auto-Rollback)
+        run: |
+          helm upgrade --install shop-prod cd/onlineshop -n onlineshop-prod \
+            --kube-context "$KUBE_CONTEXT" \
+            -f cd/values-prod.yaml --set image.digest="$DIGEST" \
+            --wait --timeout 5m --rollback-on-failure
+
+      - name: Smoke-Test
+        id: smoke
+        run: |
+          curl -sf --retry 10 --retry-delay 3 --retry-all-errors \
+            http://prod.onlineshop.test/products > /dev/null
+          echo "✅ prod antwortet mit 200 (\`$DIGEST\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Rollback bei fehlgeschlagenem Smoke-Test
+        if: failure() && steps.smoke.conclusion == 'failure'
+        run: helm rollback shop-prod -n onlineshop-prod --kube-context "$KUBE_CONTEXT" --wait
 
   notify:
     name: Benachrichtigung
-    needs: [test, build-image]
+    needs: [test, build-image, deploy-dev, deploy-prod]
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:

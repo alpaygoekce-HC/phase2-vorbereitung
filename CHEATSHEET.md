@@ -491,6 +491,19 @@ cosign sign --yes --key env://COSIGN_PRIVATE_KEY ...   # Key aus Secret (+ COSIG
 - GHCR-Package per PAT angelegt → Package settings → Manage Actions access → Repo mit **Write** freigeben, sonst `permission_denied` beim Push
 - Gegenprobe: `cosign verify --key cosign.pub --insecure-ignore-tlog=true <repo>@sha256:…` und `cosign verify-attestation --type cyclonedx ...`
 
+```yaml
+on: { push: { branches: [main] }, pull_request: , workflow_dispatch: }   # keine Doppelläufe, manueller Start
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }  # alten PR-Lauf abbrechen
+if: failure() && github.ref == 'refs/heads/main'   # Job "notify": nur bei rotem main
+curl -sS -X POST -H 'Content-type: application/json' --data '{"text":"…"}' "$SLACK_WEBHOOK_URL"
+```
+
+- `.github/dependabot.yml`: Ecosystems `maven` (groups minor/patch), `docker` (`ignore` für Java-Basis-Images), `github-actions`
+- Dependabot schlägt vor, CI entscheidet: roter Dependabot-PR → schließen, ggf. `ignore`-Regel
+- Java-Version steht an 3 Stellen (ci.yml, pom.xml, Dockerfile) → nur gemeinsam ändern
+- Secrets (Webhook-URLs, Keys) nie in Chat/Repo; geleakt → sofort rotieren
+- `git diff` vor jedem Commit → Copy-Paste-Unfälle in YAML erkennen
+
 ## 12. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
