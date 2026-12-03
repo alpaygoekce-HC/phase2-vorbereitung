@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: onlineshop-config
+  namespace: {{ .Release.Namespace }}
+data:
+  DATABASE_URL: "jdbc:postgresql://postgres:5432/{{ .Values.database.name }}"
+  DATABASE_USERNAME: {{ .Values.database.username | quote }}
