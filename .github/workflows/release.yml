@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']          # nur bei Tags wie v1.2.1
+
+permissions:
+  contents: write             # GitHub Release anlegen
+  packages: write             # zusätzliche Tags in GHCR setzen
+
+jobs:
+  release:
+    name: Release (Image versionieren, Release Notes)
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/alpaygoekce-hc/onlineshop
+    steps:
+      - name: Versionen aus dem Git-Tag ableiten
+        run: |
+          V="${GITHUB_REF_NAME#v}"                 # v1.2.1 → 1.2.1
+          echo "VERSION=$V"       >> "$GITHUB_ENV"
+          echo "MINOR=${V%.*}"    >> "$GITHUB_ENV" # 1.2
+          echo "MAJOR=${V%%.*}"   >> "$GITHUB_ENV" # 1
+
+      - name: crane installieren
+        run: |
+          curl -sSfL https://github.com/google/go-containerregistry/releases/download/v0.20.3/go-containerregistry_Linux_x86_64.tar.gz \
+            | tar xz -C /tmp crane
+          sudo install -m 0755 /tmp/crane /usr/local/bin/crane
+
+      - name: Vorhandenes Image taggen (kein Rebuild)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          DIGEST=$(crane digest "$IMAGE:sha-$GITHUB_SHA")     # Image, das CI für genau diesen Commit gebaut hat
+          for t in "$VERSION" "$MINOR" "$MAJOR"; do
+            crane tag "$IMAGE@$DIGEST" "$t"
+          done
+          echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
+          echo "### Release $VERSION → \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: GitHub Release mit Release Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "Onlineshop $VERSION" \
+            --notes "**Image:** \`$IMAGE@$DIGEST\`" \
+            --generate-notes
