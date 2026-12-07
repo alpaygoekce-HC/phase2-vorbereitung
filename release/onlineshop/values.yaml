@@ -1,0 +1,16 @@
+replicaCount: 1
+
+image:
+  repository: onlineshop
+  tag: ""          # leer = appVersion aus Chart.yaml
+  digest: ""       # gesetzt = hat Vorrang vor tag
+
+ingress:
+  host: onlineshop.test
+
+database:
+  name: onlineshop
+  username: onlineshop
+  existingSecret: onlineshop-secret
+
+imagePullSecrets: []

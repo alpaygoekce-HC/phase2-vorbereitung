@@ -1,0 +1,31 @@
+name: Promote prod
+
+on:
+  push:
+    branches: [main]
+    paths: ['release/values-prod.yaml']   # läuft NUR, wenn sich diese Datei ändert
+
+concurrency: promote-prod                 # nie zwei prod-Deploys gleichzeitig
+
+jobs:
+  deploy:
+    name: Deploy prod
+    runs-on: [self-hosted, laptop]
+    environment: production
+    permissions:
+      contents: read
+    env:
+      KUBE_CONTEXT: k3d-onlineshop-release
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Helm-Deploy (Digest kommt aus der Datei)
+        run: |
+          helm upgrade --install shop-prod release/onlineshop -n onlineshop-prod \
+            --kube-context "$KUBE_CONTEXT" -f release/values-prod.yaml \
+            --wait --timeout 5m --rollback-on-failure
+
+      - name: Smoke-Test
+        run: |
+          curl -sf --retry 10 --retry-delay 3 --retry-all-errors \
+            http://prod.onlineshop.test/products > /dev/null

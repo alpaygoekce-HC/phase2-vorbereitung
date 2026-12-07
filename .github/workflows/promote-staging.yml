@@ -1,0 +1,31 @@
+name: Promote staging
+
+on:
+  push:
+    branches: [main]
+    paths: ['release/values-staging.yaml']   # läuft NUR, wenn sich diese Datei ändert
+
+concurrency: promote-staging                 # nie zwei staging-Deploys gleichzeitig
+
+jobs:
+  deploy:
+    name: Deploy staging
+    runs-on: [self-hosted, laptop]
+    environment: staging
+    permissions:
+      contents: read
+    env:
+      KUBE_CONTEXT: k3d-onlineshop-release
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Helm-Deploy (Digest kommt aus der Datei)
+        run: |
+          helm upgrade --install shop-staging release/onlineshop -n onlineshop-staging \
+            --kube-context "$KUBE_CONTEXT" -f release/values-staging.yaml \
+            --wait --timeout 5m --rollback-on-failure
+
+      - name: Smoke-Test
+        run: |
+          curl -sf --retry 10 --retry-delay 3 --retry-all-errors \
+            http://staging.onlineshop.test/products > /dev/null
