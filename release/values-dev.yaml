@@ -1,0 +1,6 @@
+image:
+  repository: ghcr.io/alpaygoekce-hc/onlineshop
+imagePullSecrets:
+  - name: ghcr-pull
+ingress:
+  host: dev.onlineshop.test

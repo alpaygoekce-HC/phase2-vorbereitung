@@ -484,6 +484,13 @@ echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }
 echo "VAR=wert" >> "$GITHUB_ENV"             # Variable an spätere Steps weitergeben
 echo "### Text" >> "$GITHUB_STEP_SUMMARY"    # Markdown auf die Summary-Seite des Laufs
 cosign sign --yes --key env://COSIGN_PRIVATE_KEY ...   # Key aus Secret (+ COSIGN_PASSWORD)
+
+# Trivy: offizielle Action (Standardweg, kein docker run + docker.sock)
+- uses: aquasecurity/trivy-action@v0.36.0
+  with: { scan-type: image, image-ref: "${{ env.IMAGE }}:${{ env.TAG }}", severity: CRITICAL,
+          ignore-unfixed: true, exit-code: '1', version: v0.76.2 }
+# SBOM: dieselbe Action mit format: cyclonedx, output: sbom.cdx.json
+# In with:/if: → ${{ env.X }} (GitHub ersetzt) · in run: → "$X" (Bash ersetzt)
 ```
 
 - Ruleset (Settings → Rules): PR-Pflicht + Required Checks. Check-Name = `name:` des Jobs (sonst Job-ID) → Job umbenennen = Ruleset anpassen, sonst PR hängt auf „Expected"
@@ -553,6 +560,7 @@ cd actions-runner && ./run.sh      # nur bei Bedarf im Vordergrund, Strg+C zum S
 - Public Repo: Settings → Actions → General → „Require approval for all external contributors“
 - `actions-runner/` enthält `.credentials` → in `.gitignore`
 - Runner offline → Job hängt auf „Waiting for a runner“
+- `lookup ghcr.io: i/o timeout` (Kyverno/Pull) nach WLAN-/VPN-Wechsel → Docker hat alte DNS-Server gemerkt → `k3d cluster stop <name> && k3d cluster start <name>`
 
 ## 13. Git
 

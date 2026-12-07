@@ -3,6 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'release/values-staging.yaml'
+      - 'release/values-prod.yaml'
   pull_request:
   workflow_dispatch: #Fügt im Actions-Tab einen Knopf „Run workflow“ hinzu, um die Pipeline manuell zu starten
 
@@ -49,7 +52,6 @@ jobs:
     env:
       IMAGE: ghcr.io/alpaygoekce-hc/onlineshop
       TAG: sha-${{ github.sha }}
-      TRIVY: aquasec/trivy:0.76.2
       PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v7
@@ -58,9 +60,14 @@ jobs:
         run: docker build -t "$IMAGE:$TAG" app
 
       - name: Trivy-Gate (CRITICAL)
-        run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" \
-            image --severity CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE:$TAG"
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}:${{ env.TAG }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          version: v0.76.2
 
       # ---------- ab hier nur auf main ----------
       - name: Login GHCR
@@ -79,9 +86,13 @@ jobs:
 
       - name: SBOM erzeugen
         if: env.PUBLISH == 'true'
-        run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/work" "$TRIVY" \
-            image --format cyclonedx --output /work/sbom.cdx.json "$IMAGE:$TAG"
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}:${{ env.TAG }}
+          format: cyclonedx
+          output: sbom.cdx.json
+          version: v0.76.2
 
       - name: cosign installieren
         if: env.PUBLISH == 'true'
@@ -112,15 +123,15 @@ jobs:
       contents: read
     env:
       DIGEST: ${{ needs.build-image.outputs.digest }}
-      KUBE_CONTEXT: k3d-onlineshop-cd
+      KUBE_CONTEXT: k3d-onlineshop-release                                
     steps:
       - uses: actions/checkout@v7
 
       - name: Helm-Deploy (mit Auto-Rollback)
         run: |
-          helm upgrade --install shop-dev cd/onlineshop -n onlineshop-dev \
+          helm upgrade --install shop-dev release/onlineshop -n onlineshop-dev \
             --kube-context "$KUBE_CONTEXT" \
-            -f cd/values-dev.yaml --set image.digest="$DIGEST" \
+            -f release/values-dev.yaml --set image.digest="$DIGEST" \
             --wait --timeout 5m --rollback-on-failure
 
       - name: Smoke-Test
@@ -134,40 +145,9 @@ jobs:
         if: failure() && steps.smoke.conclusion == 'failure'
         run: helm rollback shop-dev -n onlineshop-dev --kube-context "$KUBE_CONTEXT" --wait
 
-  deploy-prod:
-    name: Deploy prod
-    needs: [build-image, deploy-dev]
-    runs-on: [self-hosted, laptop]
-    environment: production
-    permissions:
-      contents: read
-    env:
-      DIGEST: ${{ needs.build-image.outputs.digest }}
-      KUBE_CONTEXT: k3d-onlineshop-cd
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Helm-Deploy (mit Auto-Rollback)
-        run: |
-          helm upgrade --install shop-prod cd/onlineshop -n onlineshop-prod \
-            --kube-context "$KUBE_CONTEXT" \
-            -f cd/values-prod.yaml --set image.digest="$DIGEST" \
-            --wait --timeout 5m --rollback-on-failure
-
-      - name: Smoke-Test
-        id: smoke
-        run: |
-          curl -sf --retry 10 --retry-delay 3 --retry-all-errors \
-            http://prod.onlineshop.test/products > /dev/null
-          echo "✅ prod antwortet mit 200 (\`$DIGEST\`)" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Rollback bei fehlgeschlagenem Smoke-Test
-        if: failure() && steps.smoke.conclusion == 'failure'
-        run: helm rollback shop-prod -n onlineshop-prod --kube-context "$KUBE_CONTEXT" --wait
-
   notify:
     name: Benachrichtigung
-    needs: [test, build-image, deploy-dev, deploy-prod]
+    needs: [test, build-image, deploy-dev]   
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
