@@ -60,7 +60,7 @@ jobs:
         run: docker build -t "$IMAGE:$TAG" app
 
       - name: Trivy-Gate (CRITICAL)
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: ${{ env.IMAGE }}:${{ env.TAG }}
@@ -86,7 +86,7 @@ jobs:
 
       - name: SBOM erzeugen
         if: env.PUBLISH == 'true'
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: ${{ env.IMAGE }}:${{ env.TAG }}

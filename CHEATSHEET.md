@@ -486,7 +486,7 @@ echo "### Text" >> "$GITHUB_STEP_SUMMARY"    # Markdown auf die Summary-Seite de
 cosign sign --yes --key env://COSIGN_PRIVATE_KEY ...   # Key aus Secret (+ COSIGN_PASSWORD)
 
 # Trivy: offizielle Action (Standardweg, kein docker run + docker.sock)
-- uses: aquasecurity/trivy-action@0.33.1
+- uses: aquasecurity/trivy-action@v0.36.0
   with: { scan-type: image, image-ref: "${{ env.IMAGE }}:${{ env.TAG }}", severity: CRITICAL,
           ignore-unfixed: true, exit-code: '1', version: v0.76.2 }
 # SBOM: dieselbe Action mit format: cyclonedx, output: sbom.cdx.json
