@@ -562,7 +562,43 @@ cd actions-runner && ./run.sh      # nur bei Bedarf im Vordergrund, Strg+C zum S
 - Runner offline → Job hängt auf „Waiting for a runner“
 - `lookup ghcr.io: i/o timeout` (Kyverno/Pull) nach WLAN-/VPN-Wechsel → Docker hat alte DNS-Server gemerkt → `k3d cluster stop <name> && k3d cluster start <name>`
 
-## 13. Git
+## 13. Release & Promotion
+
+```bash
+# Release: Git-Tag → release.yml hängt SemVer-Tags an das VORHANDENE Image (kein Rebuild)
+git tag -a v1.2.1 -m "Release 1.2.1" && git push origin v1.2.1
+crane tag "$IMAGE@$DIGEST" 1.2.1                  # Tag hinzufügen, Digest + Signatur bleiben gleich
+gh release create v1.2.1 --generate-notes         # Release Notes aus PRs
+
+# Welcher Digest läuft wo?
+for e in dev staging prod; do echo -n "$e: "; kubectl --context k3d-onlineshop-release -n onlineshop-$e get deploy -o jsonpath='{.items[*].spec.template.spec.containers[0].image}' | tr ' ' '\n' | grep onlineshop | sed 's/.*@//'; done
+```
+
+```yaml
+# ci.yml: Promotion-PRs bauen kein neues Image
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['release/values-staging.yaml', 'release/values-prod.yaml']   # NUR unter push!
+  pull_request:          # hier kein paths-ignore, sonst laufen die Pflicht-Checks nie
+
+# promote-prod.yml: läuft nur, wenn sich die values-Datei auf main ändert
+on:
+  push:
+    branches: [main]
+    paths: ['release/values-prod.yaml']
+# helm upgrade ... -f release/values-prod.yaml   (kein --set: Digest kommt aus Git)
+```
+
+- Release ≠ Deployment: Release = benannter Stand (Tag + Notes), Deployment = Stand in eine Umgebung bringen
+- dev: Digest per `--set` aus der Pipeline (immer das Neueste) · staging/prod: Digest **in der values-Datei** (bewusste Entscheidung)
+- Promotion = PR, der nur den Digest ändert → gleiches Image wandert dev → staging → prod
+- Rollback = Revert-PR auf den alten Digest · `helm rollback` nur als Notlösung, danach Git nachziehen (sonst Drift)
+- `paths-ignore` greift nur, wenn **alle** geänderten Dateien ignoriert sind
+- Action-Tags exakt wie auf der Releases-Seite (`trivy-action@v0.36.0`, mit `v`)
+- `429 Too Many Requests` von Maven Central = flaky → „Re-run failed jobs“
+
+## 14. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
 
