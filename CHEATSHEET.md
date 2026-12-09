@@ -598,7 +598,54 @@ on:
 - Action-Tags exakt wie auf der Releases-Seite (`trivy-action@v0.36.0`, mit `v`)
 - `429 Too Many Requests` von Maven Central = flaky → „Re-run failed jobs“
 
-## 14. Git
+## 14. Secrets Management
+
+```bash
+# Base64 ≠ Verschlüsselung
+kubectl -n <ns> get secret <name> -o jsonpath='{.data.DATABASE_PASSWORD}' | base64 -d
+
+# Verschlüsselung at rest (k3s): Cluster mit Flag anlegen, Status prüfen
+k3d cluster create <name> -p "80:80@loadbalancer" --k3s-arg "--secrets-encryption@server:0"
+docker exec k3d-<name>-server-0 k3s secrets-encrypt status
+
+# Sealed Secrets: Controller + kubeseal (v0.41.2)
+kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml
+curl -sSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz | tar -xz -C ~/.local/bin kubeseal
+
+# Versiegeln: Klartext nur in der Pipe, nie als Datei, nie in der History
+PW=$(openssl rand -hex 24)
+kubectl create secret generic onlineshop-secret -n onlineshop-dev --from-literal=DATABASE_PASSWORD="$PW" \
+  --dry-run=client -o yaml | kubeseal --format yaml > secrets/sealed/dev/onlineshop-secret.yaml
+read -s -p "Token: " T; echo     # Werte verdeckt eingeben
+kubectl create secret docker-registry ghcr-pull -n <ns> --docker-server=ghcr.io \
+  --docker-username=<user> --docker-password="$T" --dry-run=client -o yaml | kubeseal --format yaml > …
+unset PW T
+
+# Master-Key sichern (NIE ins Repo)
+umask 077; kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > ~/sealed-secrets-backup/master-key.yaml
+
+# RBAC prüfen
+kubectl auth can-i get secrets -n onlineshop-dev --as=anna
+kubectl auth can-i --list -n onlineshop-dev --as=system:serviceaccount:onlineshop-dev:default
+
+# DB-Passwort rotieren: erst in Postgres, dann Secret, dann App neu starten
+kubectl -n onlineshop-dev exec deploy/postgres -- psql -U onlineshop -d onlineshop -c "ALTER USER onlineshop PASSWORD '$PW';"
+kubectl -n onlineshop-dev rollout restart deploy/onlineshop
+kubectl -n onlineshop-dev logs deploy/postgres | grep -i "authentication failed"
+
+# Secret-Scanning der ganzen Git-Historie
+gitleaks git --redact -v          # Ausnahmen in .gitleaks.toml ([[allowlists]] paths)
+```
+
+- K8s-Secret = Verteilungsmechanismus, kein Tresor · at rest schützt nur Platte/Backup, nicht vor `kubectl get secret`
+- SealedSecret ist an **Namespace + Name** gebunden · nur `kind: SealedSecret` in `secrets/sealed/` (`.gitignore`-Ausnahme `!secrets/sealed/**`)
+- `pod.spec.automountServiceAccountToken: false`, wenn der Pod die K8s-API nicht braucht
+- Gefährliche Rechte: `get secrets`, `pods/exec` (env lesen), `create pods` (Secret mounten)
+- Postgres liest `POSTGRES_PASSWORD` nur beim ersten Start (leeres Volume) → Rotation per `ALTER USER`
+- Leak = Incident: **rotieren/widerrufen** → Zugriffe prüfen → dokumentieren · Löschen aus Git reicht nie (Historie, Forks, Kopien)
+- Prävention: GitHub Push Protection + gitleaks in CI (`fetch-depth: 0`, `build-image needs: [test, secret-scan]`)
+
+## 15. Git
 
 Repo: `git@github.com:alpaygoekce-HC/phase2-vorbereitung.git` (Push per **SSH** – HTTPS hat keine gespeicherten Zugangsdaten)
 
