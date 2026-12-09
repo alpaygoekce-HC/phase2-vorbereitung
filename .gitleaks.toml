@@ -1,0 +1,8 @@
+# Standard-Regeln von gitleaks verwenden …
+[extend]
+useDefault = true
+
+# … mit einer Ausnahme:
+[[allowlists]]
+description = "Sealed Secrets sind mit dem Public Key des Clusters verschlüsselt"
+paths = ['''^secrets/sealed/''']
