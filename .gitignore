@@ -10,6 +10,8 @@ build/
 !.env.example
 *secret*.yaml
 !*secret*.example.yaml
+# Ausnahme: Sealed Secrets sind verschlüsselt und gehören in Git
+!secrets/sealed/**
 
 # Betriebssystem und Editoren
 .DS_Store
