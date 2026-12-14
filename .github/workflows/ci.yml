@@ -128,8 +128,8 @@ jobs:
           cosign attest --yes --key env://COSIGN_PRIVATE_KEY \
             --signing-config registry-helm/signing-config-private.json \
             --type cyclonedx --predicate sbom.cdx.json "$DIGEST_REF"
-  
-    update-config:
+
+  update-config:
     name: Config-Repo aktualisieren (dev)
     needs: build-image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
