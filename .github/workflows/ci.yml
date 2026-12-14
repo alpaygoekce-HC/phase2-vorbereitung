@@ -129,44 +129,31 @@ jobs:
             --signing-config registry-helm/signing-config-private.json \
             --type cyclonedx --predicate sbom.cdx.json "$DIGEST_REF"
   
-  deploy-dev:
-    name: Deploy dev
+    update-config:
+    name: Config-Repo aktualisieren (dev)
     needs: build-image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, laptop]
-    environment: development
-    permissions:
-      contents: read
+    runs-on: ubuntu-latest            # GitHub-Runner, kein Laptop mehr
     env:
       DIGEST: ${{ needs.build-image.outputs.digest }}
-      KUBE_CONTEXT: k3d-onlineshop-secrets
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7     # das CONFIG-Repo auschecken, nicht das App-Repo
+        with:
+          repository: alpaygoekce-HC/onlineshop-gitops
+          token: ${{ secrets.GITOPS_TOKEN }}
 
-      - name: Secrets anwenden (SealedSecrets aus Git)
-        run: kubectl --context "$KUBE_CONTEXT" apply -f secrets/sealed/dev/
-
-      - name: Helm-Deploy (mit Auto-Rollback)
+      - name: Digest für dev setzen und pushen
         run: |
-          helm upgrade --install shop-dev secrets/onlineshop -n onlineshop-dev \
-            --kube-context "$KUBE_CONTEXT" \
-            -f secrets/values-dev.yaml --set image.digest="$DIGEST" \
-            --wait --timeout 5m --rollback-on-failure
-
-      - name: Smoke-Test
-        id: smoke
-        run: |
-          curl -sf --retry 10 --retry-delay 3 --retry-all-errors \
-            http://dev.onlineshop.test/products > /dev/null
-          echo "✅ dev antwortet mit 200 (\`$DIGEST\`)" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Rollback bei fehlgeschlagenem Smoke-Test
-        if: failure() && steps.smoke.conclusion == 'failure'
-        run: helm rollback shop-dev -n onlineshop-dev --kube-context "$KUBE_CONTEXT" --wait
+          sed -i "s|digest: .*|digest: $DIGEST|" envs/dev/values.yaml
+          git diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          git commit -am "dev: onlineshop auf ${GITHUB_SHA::7}"
+          git push
 
   notify:
     name: Benachrichtigung
-    needs: [test, build-image, deploy-dev]   
+    needs: [test, build-image, update-config]   
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:

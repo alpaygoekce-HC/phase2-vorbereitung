@@ -662,3 +662,35 @@ git grep --cached -n -i -E 'password|secret|token'
 git remote set-url origin git@github.com:<user>/<repo>.git
 ssh -T git@github.com                                 # SSH-Zugang testen
 ```
+
+## 16. GitOps (ArgoCD)
+
+Config-Repo: `~/Dokumente/onlineshop-gitops` (`charts/`, `envs/<env>/values.yaml` + `sealed/`, `apps/`) · Cluster `onlineshop-gitops`
+
+```bash
+# Neuer Cluster: ERST Master-Key einspielen, DANN Sealed-Secrets-Controller (sonst neuer Schlüssel)
+kubectl apply -f ~/sealed-secrets-backup/master-key.yaml
+kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml
+
+# ArgoCD installieren (server-side, weil die CRDs zu groß sind)
+kubectl create namespace argocd
+kubectl apply -n argocd --server-side --force-conflicts \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.6/manifests/install.yaml
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+kubectl -n argocd port-forward svc/argocd-server 8080:443     # → https://localhost:8080 (admin)
+
+# Applications
+kubectl apply -f apps/dev.yaml
+kubectl -n argocd get applications                            # SYNC STATUS + HEALTH
+```
+
+- **Sync** = Cluster == Git? (Synced/OutOfSync) · **Health** = läuft es wirklich? (Healthy/Progressing/Degraded)
+- ArgoCD rendert Helm nur (`helm template`) und wendet selbst an → `helm list` ist leer, kein `helm rollback`
+- Änderungen nur per Git-Commit · Rollback = `git revert`
+- `syncPolicy.automated` = neuer Commit wird automatisch deployt · `selfHeal: true` = manuelle Cluster-Änderungen zurückdrehen · `prune: true` = aus Git gelöscht → im Cluster gelöscht
+- Notfall trotz selfHeal: Fix per Git (`git revert`) · nur im echten Notfall automated kurz abschalten
+- Schutz vor versehentlichem Prune: Annotation `argocd.argoproj.io/sync-options: Prune=false` + PR-Review
+- **App-of-Apps:** `bootstrap/root.yaml` einmalig `kubectl apply` → Root-App liest `apps/` → legt alle Applications an · neue Umgebung = Datei in `apps/` committen
+- prod ohne `automated` → zeigt OutOfSync, Mensch klickt **Sync** (Freigabe)
+- Nach Netzwerkwechsel (Büro ↔ Homeoffice): `k3d cluster stop/start <name>`, sonst DNS-Timeouts im Cluster (alte DNS-Server im Node)
+- ApplicationSet = Vorlage + Liste → ArgoCD erzeugt die Applications (Alternative zu App-of-Apps bei vielen Umgebungen/Clustern)
