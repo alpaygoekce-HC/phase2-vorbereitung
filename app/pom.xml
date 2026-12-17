@@ -19,15 +19,15 @@
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <java.version>25</java.version>
 
-        <jackson.version>2.23.0</jackson.version>
+        <jackson.version>2.23.1</jackson.version>
         <lombok.version>1.18.48</lombok.version>
         <mockito.version>5.25.0</mockito.version>
 
         <compiler.plugin.version>3.16.0</compiler.plugin.version>
         <dependency.plugin.version>3.10.0</dependency.plugin.version>
-        <failsafe.plugin.version>3.6.1</failsafe.plugin.version>
+        <failsafe.plugin.version>3.7.0</failsafe.plugin.version>
         <shade.plugin.version>3.5.0</shade.plugin.version>
-        <surefire.plugin.version>3.6.1</surefire.plugin.version>
+        <surefire.plugin.version>3.7.0</surefire.plugin.version>
         <jacoco.plugin.version>0.8.16</jacoco.plugin.version>
         <sonar.plugin.version>5.9.0.7382</sonar.plugin.version>
 
@@ -88,7 +88,7 @@
         <dependency>
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-            <version>3.2.1</version>
+            <version>3.3.0</version>
         </dependency>
 
         <dependency>
