@@ -694,3 +694,117 @@ kubectl -n argocd get applications                            # SYNC STATUS + HE
 - prod ohne `automated` → zeigt OutOfSync, Mensch klickt **Sync** (Freigabe)
 - Nach Netzwerkwechsel (Büro ↔ Homeoffice): `k3d cluster stop/start <name>`, sonst DNS-Timeouts im Cluster (alte DNS-Server im Node)
 - ApplicationSet = Vorlage + Liste → ArgoCD erzeugt die Applications (Alternative zu App-of-Apps bei vielen Umgebungen/Clustern)
+- **CI → Config-Repo:** Job `update-config` (ubuntu-latest) checkt `onlineshop-gitops` mit `secrets.GITOPS_TOKEN` aus (fine-grained PAT: nur dieses Repo, Contents read/write), `sed` setzt Digest in `envs/dev/values.yaml`, commit + push → ArgoCD deployt dev · CI hat keinen Cluster-Zugang mehr
+- YAML-Einrückung: Jobs stehen mit **2 Leerzeichen** unter `jobs:` (4 = Teil des vorherigen Jobs → „'name' is already defined“)
+
+```bash
+# Promotion im Config-Repo (Digest aus der vorherigen Umgebung übernehmen, nie abtippen)
+git switch main && git pull && git switch -c promote-staging-<sha>
+DIGEST=$(grep 'digest:' envs/dev/values.yaml | awk '{print $2}')
+sed -i "s|digest: .*|digest: $DIGEST|" envs/staging/values.yaml
+git commit -am "staging: onlineshop auf <sha>" && git push -u origin promote-staging-<sha>   # → PR → Merge
+
+# Welcher Digest läuft wo?
+for e in dev staging prod; do echo "$e: $(kubectl -n onlineshop-$e get deploy onlineshop -o jsonpath='{.spec.template.spec.containers[0].image}' | cut -d@ -f2 | cut -c1-15)"; done
+```
+- Rollback = auf GitHub beim gemergten PR **Revert** → Revert-PR mergen → (prod) Sync · NICHT „History and Rollback“ in ArgoCD (ändert Git nicht → Drift)
+
+```bash
+# Argo Rollouts (Canary) – große CRDs → IMMER --server-side
+kubectl create namespace argo-rollouts
+kubectl apply -n argo-rollouts --server-side --force-conflicts \
+  -f https://github.com/argoproj/argo-rollouts/releases/download/v1.11.0/install.yaml
+kubectl argo rollouts get rollout onlineshop -n onlineshop-staging -w   # stable/canary beobachten
+kubectl argo rollouts promote onlineshop -n onlineshop-staging          # Canary freigeben
+kubectl argo rollouts abort onlineshop -n onlineshop-staging            # Canary verwerfen (danach Git reverten!)
+```
+- Chart: `kind: Rollout` statt Deployment, `strategy.canary.steps` aus values (`canarySteps`: dev `[]`, staging/prod `setWeight: 50` + `pause: {}`)
+- Replica-weighted: Service verteilt auf alle Pods → 1 von 2 Pods neu ≈ 50 % Traffic · ArgoCD-Health „Suspended“ = wartet auf Promote
+- prod (ohne `prune`) löscht alte Ressourcen nicht → Sync mit Haken **PRUNE**
+- Fehler „`<Kind>.argoproj.io "" not found`“ = CRD fehlt (meist: ohne `--server-side` installiert)
+- **Security-Schichten:** Ruleset auf `main` (PR-Pflicht, kein Force-Push/Löschen; Bypass nur für CI-Identität) · `.github/CODEOWNERS` (`/envs/prod/ @team`) · **AppProject** (`sourceRepos`, `destinations: onlineshop-*`, `clusterResourceWhitelist` nur Namespace) · Audit: `git log --format='%h %ad %an: %s' --date=short -- envs/prod/`
+- ArgoCD prüft Git ca. alle 3 min → nach Push **Refresh** klicken, sonst sieht man den alten Stand
+
+## 17. Networking & Storage
+
+- Pod-IPs `10.42.x` (wechseln) · Service-IPs `10.43.x` (stabil) · CNI bei k3s: Flannel (eingebaut)
+- Service-Typen: **ClusterIP** (nur intern) · **NodePort** (Port 30000–32767 auf jedem Node) · **LoadBalancer** (externe IP, Cloud bzw. k3s-servicelb → Traefik)
+- DNS: im eigenen Namespace `postgres`, anderer Namespace `postgres.<namespace>` (voll: `postgres.<ns>.svc.cluster.local`)
+- Standard: **jeder Pod erreicht jeden Pod**, auch über Namespaces → NetworkPolicies nötig
+- initContainer läuft VOR dem App-Container (z. B. `until pg_isready -h postgres; do sleep 2; done`) → keine Crash-Restarts beim Start
+
+```bash
+# Fehlersuche "erreicht X den Service Y?" – Wegwerf-Pod im Namespace
+kubectl -n <ns> run test --rm -it --image=busybox:1.37 --restart=Never -- sh
+#   nslookup <service>.<ns>      nc -z -w 2 <service>.<ns> <port>      wget -qO- http://<service>:<port>/
+kubectl -n <ns> logs <pod> -c <initContainer>       # Log eines initContainers
+```
+
+**HTTPS mit cert-manager (Etappe 2)**
+- Zertifikat = öffentlich (Hostname + Public Key + CA-Unterschrift) · privater Schlüssel = geheim, bleibt beim Server (Secret `tls.key`)
+- Kette: `ClusterIssuer selfsigned` → `Certificate onlineshop-root-ca` (isCA) → `ClusterIssuer onlineshop-ca` → Ingress-Annotation → Secret `onlineshop-tls`
+- Ingress: Annotation `cert-manager.io/cluster-issuer: onlineshop-ca` + `tls: [{hosts: [...], secretName: ...}]` → Certificate wird automatisch angelegt & erneuert
+- Firma/Internet: nur ClusterIssuer tauschen (Let's Encrypt/ACME), Rest bleibt gleich
+- HTTP→HTTPS in k3s: `HelmChartConfig traefik` (kube-system) mit `ports.web.http.redirections.entryPoint: {to: websecure, scheme: https, permanent: true}`
+- Plattform-Tools per ArgoCD: `apps/<tool>.yaml` (Helm-Chart via `chart:`) + `apps/<tool>-config.yaml` → `platform/<tool>-config/`
+
+```bash
+kubectl get certificate -A                                   # READY True?
+echo | openssl s_client -connect <host>:443 -servername <host> 2>/dev/null \
+  | openssl x509 -noout -issuer -enddate -ext subjectAltName  # welches Zertifikat liefert Traefik?
+# eigene CA dem Laptop beibringen (nur öffentliches ca.crt!)
+sudo cp ca.crt /usr/local/share/ca-certificates/onlineshop-ca.crt && sudo update-ca-certificates
+curl -I http://<host>/          # 301 + Location: https://...
+```
+
+**NetworkPolicies (Etappe 3)**
+- Prinzip **Default Deny**: erst alles verbieten (`podSelector: {}` + `policyTypes: [Ingress]`), dann gezielt erlauben
+- Auswahl über **Labels**, nicht IPs · ohne `namespaceSelector` = nur eigener Namespace
+- `from:` – EIN Listenpunkt mit namespaceSelector + podSelector = **UND**; zwei Listenpunkte (`-`) = **ODER**
+- Braucht einen Durchsetzer im CNI (k3s: kube-router eingebaut; reines Flannel ignoriert Policies still!)
+- Unsere Kette: Traefik (kube-system) → Shop :8080 → Postgres :5432 (gleicher Namespace)
+- ArgoCD: Refresh auf `root` aktualisiert NUR root, nicht die Kind-Apps → bei der betroffenen App selbst Refresh klicken
+
+```bash
+kubectl get networkpolicy -A
+# Test: komme ich von Namespace A an Service B?
+kubectl -n <ns> run nptest --rm -i --image=busybox:1.37 --restart=Never -- nc -z -w 2 <svc>.<ns> <port> && echo offen || echo blockiert
+```
+
+**Storage (Etappe 4)**
+- **PVC** = Bestellung (im Chart) · **StorageClass** = Art/Anbieter (k3s: `local-path`, Ordner auf dem Node) · **PV** = tatsächlicher Speicher (automatisch erzeugt)
+- Access Modes: **RWO** (ein Node schreibt, DB) · RWX (viele Nodes, z. B. NFS) · ROX (viele lesen)
+- ReclaimPolicy **Delete**: PVC weg → PV + Daten weg · **Retain**: PV bleibt, Admin hängt es wieder an
+- WaitForFirstConsumer: PV entsteht erst, wenn ein Pod es braucht (auf dessen Node)
+- Pod löschen → Daten bleiben · PVC löschen → Daten weg (ArgoCD legt nur ein LEERES PVC neu an)
+- **GitOps stellt Konfiguration wieder her, nicht Daten** → Backup nötig
+- Schutz: Backup (Velero) · Retain · ArgoCD-Annotation `argocd.argoproj.io/sync-options: Delete=false` · RBAC · Managed DB
+- StatefulSet statt Deployment: feste Pod-Namen (db-0, db-1), eigenes PVC pro Pod, geordneter Start
+
+```bash
+kubectl get storageclass
+kubectl get pvc -A                 # Bound?
+kubectl get pv                     # Reclaim Policy, zu welchem PVC
+kubectl -n <ns> delete pod -l app=<name>   # Pod per Label löschen (Name egal)
+```
+
+**Backup & Restore mit Velero (Etappe 5)**
+- Velero sichert Objekte (YAML, alles in den Namespaces) + Volume-Daten (File System Backup via node-agent/Kopia) in S3 **außerhalb** des Clusters
+- Lokal: S3 = RustFS-Container auf dem Laptop (`host.k3d.internal:9000` aus dem Cluster, Konsole `localhost:9001/rustfs/console/`) – MinIO-Image gibt es nicht mehr frei
+- Installation per ArgoCD: `apps/velero.yaml` (Helm-Chart + `platform/velero-config/` mit SealedSecret `velero-credentials`, Key `cloud`)
+- `defaultVolumesToFsBackup: true` → alle eingehängten Pod-Volumes · `snapshotsEnabled: false` (local-path kann keine Snapshots)
+- Schedule im Chart: täglich 03:00, ttl 168h · Status-Check: BackupStorageLocation **Available**
+- Postgres-Ordner ist 700 → `restore-wait` braucht `fs-restore-action-config` mit `secCtxRunAsUser: "0"`
+- **Restore-Reihenfolge mit GitOps:** ArgoCD-Controller anhalten → Velero Restore → Controller wieder an
+- Erzeugte Secrets (SealedSecret-, cert-manager-Ergebnisse) nicht restoren: `--exclude-resources secrets`
+- Grenzen: Dateikopie bei laufendem Postgres kann inkonsistent sein (Prod: `pg_dump` per Velero-Hook oder PITR) · Kubernetes-Objekte inkl. Secrets liegen unverschlüsselt im Bucket → Zugriff einschränken
+- Erst ein **getesteter Restore** macht ein Backup wertvoll · RPO = max. Datenverlust, RTO = max. Ausfallzeit
+
+```bash
+velero backup create <name> --include-namespaces <ns> --wait
+velero backup get                          # Status, Ablaufdatum
+kubectl -n velero get bsl                  # Available?
+kubectl -n argocd scale statefulset argocd-application-controller --replicas=0   # GitOps einfrieren
+velero restore create --from-backup <name> --exclude-resources secrets --wait
+kubectl -n argocd scale statefulset argocd-application-controller --replicas=1   # GitOps wieder an
+```
