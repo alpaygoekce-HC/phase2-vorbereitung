@@ -20,3 +20,14 @@ spring:
 logging:
   level:
     root: INFO
+management:
+  server:
+    port: 8081                          # eigener Port, nicht öffentlich
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus      # nur diese zwei freigeben
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true      # Antwortzeiten in Stufen erfassen

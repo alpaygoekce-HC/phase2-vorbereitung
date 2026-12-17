@@ -808,3 +808,23 @@ kubectl -n argocd scale statefulset argocd-application-controller --replicas=0  
 velero restore create --from-backup <name> --exclude-resources secrets --wait
 kubectl -n argocd scale statefulset argocd-application-controller --replicas=1   # GitOps wieder an
 ```
+
+## 18. Monitoring & Observability
+
+**Prometheus + Grafana (Etappe 1)**
+- **Metriken** = ist etwas kaputt? · **Logs** = was genau? · **Traces** = wo in der Kette?
+- Prometheus **holt** die Werte alle 30 s selbst ab (Pull) → Ziel antwortet nicht = `up == 0`
+- Installation: `apps/monitoring.yaml` (Chart kube-prometheus-stack) + `platform/monitoring-config/` (SealedSecret `grafana-admin`)
+- node-exporter = Werte vom Node · kube-state-metrics = Zustand der K8s-Objekte · Alertmanager = verschickt Alarme
+- k3s: kubeEtcd/ControllerManager/Scheduler/Proxy im Chart ausschalten, sonst Fehlalarme
+- Alarm `Watchdog` feuert absichtlich immer (beweist, dass die Alarmkette lebt)
+
+```bash
+# Grafana: https://grafana.onlineshop.test
+kubectl -n argocd port-forward svc/argocd-server 8080:443                              # ArgoCD: https://localhost:8080
+kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090      # Prometheus: http://localhost:9090
+```
+```promql
+up                                                                                      # welche Ziele antworten?
+sum by (namespace) (container_memory_working_set_bytes{namespace=~"onlineshop-.*", container!=""})   # RAM je Umgebung
+```
