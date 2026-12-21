@@ -106,6 +106,7 @@ docker exec k3d-<cluster>-server-0 crictl images | grep onlineshop   # crictl = 
 | `ImagePullBackOff` + `401` / `denied` | Pull-Secret fehlt / Token falsch | `imagePullSecrets` + Secret prüfen |
 | `ImagePullBackOff` + `not found` / `manifest unknown` | Tag/Digest existiert nicht | `docker buildx imagetools inspect …` |
 | `ImagePullBackOff` + `lookup ghcr.io: Try again` | **DNS im Node** veraltet (z. B. WLAN gewechselt) | `k3d cluster stop` + `start` |
+| ArgoCD: alle Apps `Sync: Unknown`, `lookup github.com … server misbehaving` | gleiche Ursache: DNS veraltet nach Netzwerkwechsel | `k3d cluster stop` + `start`, prüfen mit `docker ps` (Status muss `Up … seconds` sein) |
 | `rollout status` hängt | neuer Pod wird nicht ready (alter läuft dank `maxUnavailable: 0` weiter) | `describe pod` → Events |
 
 ---
@@ -827,4 +828,32 @@ kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 909
 ```promql
 up                                                                                      # welche Ziele antworten?
 sum by (namespace) (container_memory_working_set_bytes{namespace=~"onlineshop-.*", container!=""})   # RAM je Umgebung
+```
+
+**Eigene App-Metriken (Etappe 2)**
+- Spring Boot: `spring-boot-starter-actuator` + `micrometer-registry-prometheus` · Actuator auf **eigenem Port 8081** (`management.server.port`) → nicht über den Ingress erreichbar
+- Chart: Service-Port `metrics` 8081 + **ServiceMonitor** (Label `app: onlineshop`, Pfad `/actuator/prometheus`) · per `metrics.enabled` je Umgebung schaltbar
+- NetworkPolicy nötig: Default-Deny blockt sonst Prometheus (`monitoring` + `app.kubernetes.io/name: prometheus` → Port 8081)
+- Canary: alter Pod ohne 8081 zeigt `up = 0` → kein Fehler der neuen Version · immer **pro Pod/Version** schauen
+- Readiness-Probe (`/products`) zählt als Traffic → verwässert Fehlerquote/Latenz bei wenig echtem Verkehr
+
+```promql
+up{job="onlineshop"}                                                                              # Shop-Ziele je Pod
+sum by (namespace, status) (rate(http_server_requests_seconds_count[5m]))                         # Rate + Fehler (RED)
+histogram_quantile(0.95, sum by (le, namespace) (rate(http_server_requests_seconds_bucket[5m])))  # p95-Latenz
+absent(up{job="onlineshop", namespace="onlineshop-prod"} == 1)                                    # Alarm "Shop weg" (statt up == 0)
+```
+
+**Theorie (Etappen 3–6)**
+- **Golden Signals:** Latenz · Traffic · Fehler · Sättigung · **RED** für Services, **USE** für Ressourcen
+- **Alerts:** auf Symptome · jeder Alarm braucht eine Handlung · `for:` gegen Ausreißer · Severity critical/warning · Runbook · Watchdog
+- **Schwellwerte:** vom Normalverhalten bzw. SLO ableiten · Error Budget + Burn Rate · regelmäßig nachschärfen (Alert Fatigue vermeiden)
+- **Dashboards:** eine Frage pro Dashboard · oben Signale, unten Details · Perzentile statt Mittelwert · Variablen · als Code in Git
+- **Logs (Loki):** ergänzt Prometheus, ersetzt es nicht · Alloy/Fluent Bit als DaemonSet schickt Logs (Push) · Loki indiziert nur Labels → wenige Labels mit wenigen Werten · App loggt nach stdout, am besten JSON · Retention braucht `compactor.retention_enabled` · DSGVO beachten
+- **Traces:** Trace = Weg einer Anfrage, Span = ein Schritt · Trace-ID per `traceparent`-Header · OpenTelemetry → Collector → Jaeger/Tempo · Head- vs. Tail-Sampling · Trace-ID in Logs + Exemplars verknüpfen die drei Säulen
+- **DaemonSet** = genau ein Pod pro Node (node-exporter, Log-Agent, Velero node-agent, CNI)
+
+```logql
+{namespace="onlineshop-prod", app="onlineshop"} |= "ERROR"                # Shop-Logs mit ERROR
+{app="onlineshop"} | json | level="ERROR"                                  # JSON-Logs nach Feld filtern
 ```
